@@ -23,6 +23,7 @@ namespace net
 
         // Start accepting connections
         void run();
+        unsigned short local_port() const;
 
     private:
         void do_accept();
