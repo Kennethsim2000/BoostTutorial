@@ -74,6 +74,11 @@ namespace net
         do_accept();
     }
 
+    unsigned short TCPServer::local_port() const
+    {
+        return acceptor_.local_endpoint().port();
+    }
+
     void TCPServer::do_accept()
     {
         acceptor_.async_accept(
