@@ -44,7 +44,6 @@ namespace net
             boost::asio::streambuf buffer_;
             OrderBook &book_;
             std::deque<std::string> write_queue_;
-            bool write_in_progress_{false};
         };
 
         boost::asio::io_context &ioc_;
