@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cctype>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <system_error>
 
@@ -241,7 +242,6 @@ namespace net
         if (write_queue_.empty())
             return;
 
-        write_in_progress_ = true;
         boost::asio::async_write(
             socket_, boost::asio::buffer(write_queue_.front()),
             [self = shared_from_this()](boost::system::error_code ec, std::size_t)
@@ -252,12 +252,10 @@ namespace net
                     boost::system::error_code ignored;
                     self->socket_.close(ignored);
                     self->write_queue_.clear();
-                    self->write_in_progress_ = false;
                     return;
                 }
 
                 self->write_queue_.pop_front();
-                self->write_in_progress_ = false;
                 if (!self->write_queue_.empty())
                     self->do_write();
             });
