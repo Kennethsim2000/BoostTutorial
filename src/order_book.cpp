@@ -78,8 +78,9 @@ std::vector<Trade> OrderBook::match_buy(Order &incoming)
             record_trade(trade);
             if (ask_order.qty == 0)
             { // filled already
+                const OrderId filled_order_id = ask_order.id;
                 queue.pop_front();
-                order_index_.erase(ask_order.id);
+                order_index_.erase(filled_order_id);
             }
         }
         if (queue.empty())
@@ -122,8 +123,9 @@ std::vector<Trade> OrderBook::match_sell(Order &incoming)
             record_trade(trade);
             if (bid_order.qty == 0)
             { // filled already
+                const OrderId filled_order_id = bid_order.id;
                 queue.pop_front();
-                order_index_.erase(bid_order.id);
+                order_index_.erase(filled_order_id);
             }
         }
         if (queue.empty())

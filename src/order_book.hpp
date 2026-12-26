@@ -1,15 +1,17 @@
 #pragma once
 
-#include <map>
+#include <atomic>
 #include <deque>
-#include <unordered_map>
+#include <list>
+#include <map>
 #include <mutex>
-#include <vector>
+#include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "types.hpp"
 #include "csv_logger.hpp"
-#include <list>
 
 class OrderBook
 {
