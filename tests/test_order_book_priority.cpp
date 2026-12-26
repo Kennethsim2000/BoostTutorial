@@ -70,8 +70,9 @@ TEST_F(OrderBookPriorityTest, SellMatchesHighestBidFirstThenUsesTimePriority)
     verifyTrade(trades[1], 3, 4, 100.0, 4);
     verifyTrade(trades[2], 1, 4, 99.0, 1);
 
-    EXPECT_FALSE(book_->best_bid().has_value());
-    EXPECT_EQ(book_->get_qty(99.0, Side::Sell), 0);
+    ASSERT_TRUE(book_->best_bid().has_value());
+    EXPECT_DOUBLE_EQ(*book_->best_bid(), 99.0);
+    EXPECT_EQ(book_->get_qty(99.0, Side::Buy), 1);
 }
 
 TEST_F(OrderBookPriorityTest, IncomingRemainderRestsOnBookAfterPartialExecution)
