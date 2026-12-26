@@ -1,111 +1,130 @@
 // tcp_server.cpp
 #include "tcp_server.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cctype>
 #include <iostream>
 #include <sstream>
+#include <system_error>
 
 namespace net
 {
+    namespace
+    {
+        bool parse_unsigned(const std::string &text, uint64_t &value)
+        {
+            if (text.empty() || text.front() == '-')
+                return false;
+
+            const char *begin = text.data();
+            const char *end = begin + text.size();
+            const auto result = std::from_chars(begin, end, value);
+            return result.ec == std::errc{} && result.ptr == end;
+        }
+
+        bool parse_price(const std::string &text, double &price)
+        {
+            try
+            {
+                std::size_t parsed = 0;
+                price = std::stod(text, &parsed);
+                return parsed == text.size() && std::isfinite(price) && price >= 0.0;
+            }
+            catch (const std::invalid_argument &)
+            {
+                return false;
+            }
+            catch (const std::out_of_range &)
+            {
+                return false;
+            }
+        }
+
+        std::string uppercase(std::string value)
+        {
+            std::transform(value.begin(), value.end(), value.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            return value;
+        }
+
+        std::string lowercase(std::string value)
+        {
+            std::transform(value.begin(), value.end(), value.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return value;
+        }
+    }
 
     TCPServer::TCPServer(boost::asio::io_context &ioc,
                          tcp::endpoint endpoint,
                          OrderBook &book)
         : ioc_(ioc),
-          acceptor_(ioc, endpoint), // acceptor typically created using the io_context and tcp::endpoint
+          acceptor_(ioc, endpoint),
           book_(book)
     {
         std::cout << "[DEBUG] TCP server created" << std::endl;
     }
 
-    // ------------------------------------------------------------
-    // Start accepting new connections
-    // ------------------------------------------------------------
     void TCPServer::run()
     {
         do_accept();
     }
 
-    // ------------------------------------------------------------
-    // Accept loop
-    // ------------------------------------------------------------
     void TCPServer::do_accept()
     {
-        auto socket = tcp::socket(ioc_);
-        // When a client connects, the acceptor.accept() (or async_accept()) function creates a new tcp::socket object to handle that specific connection.
-
         acceptor_.async_accept(
-            [this](boost::system::error_code ec, tcp::socket socket) // Constructs a new tcp::socket internally and passes it by value to the completion handler.
+            [this](boost::system::error_code ec, tcp::socket socket)
             {
                 if (!ec)
                 {
-                    std::cout << "[DEBUG] New client accepted from: " << socket.remote_endpoint().address().to_string() << ":" << socket.remote_endpoint().port() << std::endl;
                     auto session = std::make_shared<Session>(std::move(socket), book_);
                     session->start();
                 }
-                // Call do_accept again to continue listening for the next client
-                do_accept();
+
+                if (acceptor_.is_open())
+                    do_accept();
             });
     }
-
-    // ======================================================================
-    // ============================= SESSION =================================
-    // ======================================================================
 
     TCPServer::Session::Session(tcp::socket socket, OrderBook &book)
         : socket_(std::move(socket)),
           book_(book)
     {
-        std::cout << "[DEBUG] Session created" << std::endl;
     }
 
-    // ------------------------------------------------------------
-    // Session entry point
-    // ------------------------------------------------------------
     void TCPServer::Session::start()
     {
         do_read();
-        std::cout << "[DEBUG] Session starting with client  "
-                  << socket_.remote_endpoint().address().to_string()
-                  << ":" << socket_.remote_endpoint().port() << std::endl;
     }
 
-    // ------------------------------------------------------------
-    // Set up async read until newline
-    // ------------------------------------------------------------
     void TCPServer::Session::do_read()
     {
-        // Capturing self ensures the Session stays alive until handler completes
         async_read_until(socket_, buffer_, "\n",
-                         [this, self = shared_from_this()](boost::system::error_code ec, size_t n)
+                         [self = shared_from_this()](boost::system::error_code ec, std::size_t bytes_transferred)
                          {
-                             on_read(ec, n);
+                             self->on_read(ec, bytes_transferred);
                          });
     }
 
-    // ------------------------------------------------------------
-    // Handle a full incoming line
-    // ------------------------------------------------------------
     void TCPServer::Session::on_read(boost::system::error_code ec,
                                      std::size_t bytes_transferred)
     {
         if (ec)
         {
-            if (ec == boost::asio::error::eof)
-            {
-                std::cout << "[DEBUG] Client disconnected" << std::endl;
-                if (socket_.is_open())
-                    socket_.close();
-            }
-            else
-            {
-                std::cerr << "[ERROR] on_read:" << ec.message() << std::endl;
-            }
+            if (ec != boost::asio::error::eof)
+                std::cerr << "[ERROR] on_read: " << ec.message() << std::endl;
+
+            boost::system::error_code ignored;
+            socket_.close(ignored);
             return;
         }
-        std::cout << "[DEBUG] Received" << bytes_transferred << "bytes from client" << std::endl;
+
+        (void)bytes_transferred;
         std::istream is(&buffer_);
         std::string line;
         std::getline(is, line);
-        std::cout << "[DEBUG] Processing line: " << line << std::endl;
         process_line(line);
         do_read();
     }
@@ -131,24 +150,21 @@ namespace net
         return oss.str();
     }
 
-    // ------------------------------------------------------------
-    // Parse commands and call OrderBook
-    // ------------------------------------------------------------
     void TCPServer::Session::process_line(const std::string &line)
     {
         std::vector<std::string> tokens;
         std::istringstream iss(line);
         std::string token;
         while (iss >> token)
-        {
             tokens.push_back(token);
-        }
+
         if (tokens.empty())
         {
             write_response("ERROR empty command\n");
+            return;
         }
-        std::string command = tokens.at(0);
-        std::transform(command.begin(), command.end(), command.begin(), ::toupper);
+
+        const std::string command = uppercase(tokens.front());
 
         if (command == "ORDER")
         {
@@ -157,80 +173,94 @@ namespace net
                 write_response("ERROR Invalid ORDER arguments\n");
                 return;
             }
-            std::string token_str = tokens.at(1);
-            std::transform(token_str.begin(), token_str.end(), token_str.begin(), ::tolower);
+
+            const std::string side_token = lowercase(tokens[1]);
             Side side;
-            if (token_str == "buy")
-            {
+            if (side_token == "buy")
                 side = Side::Buy;
-            }
-            else if (token_str == "sell")
-            {
+            else if (side_token == "sell")
                 side = Side::Sell;
-            }
             else
             {
                 write_response("ERROR Invalid side provided for ORDER command\n");
                 return;
             }
-            double price = stod(tokens.at(2));
-            uint64_t qty = stoull(tokens.at(3));
-            if (price < 0 || qty == 0)
+
+            double price = 0.0;
+            uint64_t qty = 0;
+            if (!parse_price(tokens[2], price) || !parse_unsigned(tokens[3], qty) || qty == 0)
             {
                 write_response("ERROR Invalid price or quantity provided for ORDER command\n");
                 return;
             }
-            ClientId clientId = tokens.at(4);
+
+            ClientId clientId = tokens[4];
             Order ord(-1, clientId, side, price, qty, qty, std::chrono::system_clock::now());
-            auto trades = book_.place_order(ord);
-            std::string trade_response = formatTrades(trades);
-            write_response(trade_response);
+            write_response(formatTrades(book_.place_order(ord)));
         }
         else if (command == "CANCEL")
         {
-            if (tokens.size() != 2)
+            uint64_t orderId = 0;
+            if (tokens.size() != 2 || !parse_unsigned(tokens[1], orderId))
             {
                 write_response("ERROR invalid CANCEL arguments\n");
                 return;
             }
-            OrderId orderId = stoull(tokens.at(1));
-            bool ok = book_.cancel_order(orderId);
+
+            const bool ok = book_.cancel_order(orderId);
             write_response(ok ? "CANCELLED\n" : "NOT_FOUND\n");
         }
         else if (command == "SNAPSHOT")
         {
-            if (tokens.size() != 2)
+            uint64_t depth = 0;
+            if (tokens.size() != 2 || !parse_unsigned(tokens[1], depth) ||
+                depth > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()))
             {
                 write_response("ERROR invalid SNAPSHOT arguments\n");
                 return;
             }
-            size_t depth = stoull(tokens.at(1));
-            auto json = book_.snapshot_top(depth);
-            write_response(json + "\n");
+
+            write_response(book_.snapshot_top(static_cast<std::size_t>(depth)) + "\n");
         }
         else
         {
             write_response("ERROR unknown command\n");
-            return;
         }
     }
 
-    // ------------------------------------------------------------
-    // Send response back to client
-    // ------------------------------------------------------------
     void TCPServer::Session::write_response(const std::string &resp)
     {
-        auto out = std::make_shared<std::string>(resp);
-
-        boost::asio::async_write(socket_, boost::asio::buffer(*out), [this, self = shared_from_this()](boost::system::error_code ec, size_t n)
-                                 { 
-                                    if(ec) {
-                                        std::cerr << "[ERROR] Write failed: " << ec.message() << std::endl;
-                                        boost::system::error_code ignored;
-                                        socket_.close(ignored);
-                                    } else {
-                                        std::cout << "[DEBUG] sent " << n << " bytes to client" << std::endl;
-                                    } });
+        const bool write_already_running = !write_queue_.empty();
+        write_queue_.push_back(resp);
+        if (!write_already_running)
+            do_write();
     }
 
-}
+    void TCPServer::Session::do_write()
+    {
+        if (write_queue_.empty())
+            return;
+
+        write_in_progress_ = true;
+        boost::asio::async_write(
+            socket_, boost::asio::buffer(write_queue_.front()),
+            [self = shared_from_this()](boost::system::error_code ec, std::size_t)
+            {
+                if (ec)
+                {
+                    std::cerr << "[ERROR] Write failed: " << ec.message() << std::endl;
+                    boost::system::error_code ignored;
+                    self->socket_.close(ignored);
+                    self->write_queue_.clear();
+                    self->write_in_progress_ = false;
+                    return;
+                }
+
+                self->write_queue_.pop_front();
+                self->write_in_progress_ = false;
+                if (!self->write_queue_.empty())
+                    self->do_write();
+            });
+    }
+
+} // namespace net
