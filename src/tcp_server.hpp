@@ -6,8 +6,10 @@
 //   SNAPSHOT <depth>
 
 #include <boost/asio.hpp>
+#include <deque>
 #include <memory>
 #include <string>
+
 #include "order_book.hpp"
 
 namespace net
@@ -25,7 +27,7 @@ namespace net
     private:
         void do_accept();
 
-        // inner per-connection session
+        // Inner per-connection session
         struct Session : public std::enable_shared_from_this<Session>
         {
             Session(tcp::socket socket, OrderBook &book);
@@ -36,14 +38,17 @@ namespace net
             void on_read(boost::system::error_code ec, std::size_t bytes_transferred);
             void process_line(const std::string &line);
             void write_response(const std::string &resp);
+            void do_write();
 
             tcp::socket socket_;
-            boost::asio::streambuf buffer_; // dynamic resizable buffer designed for handling input and output streams
+            boost::asio::streambuf buffer_;
             OrderBook &book_;
+            std::deque<std::string> write_queue_;
+            bool write_in_progress_{false};
         };
 
         boost::asio::io_context &ioc_;
-        tcp::acceptor acceptor_; // listens for incoming TCP connection requests on a specific network port
+        tcp::acceptor acceptor_;
         OrderBook &book_;
     };
 
